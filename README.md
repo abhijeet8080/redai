@@ -1,20 +1,24 @@
 # redai
 
 A from-scratch TypeScript agent SDK. No agent framework underneath — the loop, tool dispatch,
-guardrails, handoffs, streaming, and tracing are all hand-written here. The only runtime
-dependencies are `openai` (a plain API client), `zod`, and `zod-to-json-schema`.
+guardrails, handoffs, streaming, and tracing are all hand-written here. `zod` and
+`zod-to-json-schema` are the only required dependencies; model provider SDKs (`openai`,
+`@anthropic-ai/sdk`, `@google/genai`) are optional peer dependencies - install whichever one(s)
+you actually use.
 
 ## Install
 
 ```bash
-npm install redai
+npm install @abhijeetkadam/redai openai
+# and/or: npm install @anthropic-ai/sdk
+# and/or: npm install @google/genai
 ```
 
 ## Quick start
 
 ```ts
 import { z } from 'zod'
-import { Agent, openai, run, tool } from 'redai'
+import { Agent, openai, run, tool } from '@abhijeetkadam/redai'
 
 const getWeather = tool({
     name: 'getWeather',
@@ -37,9 +41,9 @@ const result = await run(agent, 'What is the weather like in Goa right now?')
 console.log(result.ok ? result.output : result.error.message)
 ```
 
-Every capability below has a runnable, verified example in [`examples/`](examples) - each one
-uses `mockProvider` so it runs with no API key and no network dependency (except `basic.ts`,
-which calls a real weather API to prove a real async tool works end to end).
+Every capability below has a runnable, verified example in [`examples/`](examples). Most use
+`mockProvider` so they run with no API key and no network dependency (`basic.ts` is the
+exception - it calls a real weather API to prove a real async tool works end to end).
 
 ## Core concepts
 
@@ -82,7 +86,7 @@ const result = await run(agent, 'do something')
 own `SessionStore`, or use the built-in ones:
 
 ```ts
-import { InMemorySessionStore, Session, FileSessionStore } from 'redai'
+import { InMemorySessionStore, Session, FileSessionStore } from '@abhijeetkadam/redai'
 
 const session = new Session('user-123', new InMemorySessionStore())
 // or: new Session('user-123', new FileSessionStore({ directory: './sessions' }))
@@ -107,7 +111,7 @@ if (result.ok) result.output.confidence // fully typed
 **Guardrails** - input/output/tool hooks that can reject or modify content.
 
 ```ts
-import { inputGuardrail, outputGuardrail, toolGuardrail } from 'redai'
+import { inputGuardrail, outputGuardrail, toolGuardrail } from '@abhijeetkadam/redai'
 
 const agent = new Agent({
     ...,
@@ -164,9 +168,54 @@ console.log(result.trace.spans) // full span list with timing and errors
 ```
 
 **Model providers** - the runner talks to a provider-agnostic `ModelProvider` interface, not
-directly to any SDK's types. `openai(...)` is the shipped adapter; `mockProvider(...)` is a
-network-free one for tests and examples. Adding another real provider (Anthropic, Gemini) means
-implementing the same interface - no changes to the runner.
+directly to any single SDK's types. Three real adapters ship today, plus a network-free one for
+tests and examples:
+
+```ts
+import { openai, anthropic, gemini, mockProvider } from '@abhijeetkadam/redai'
+
+openai({ model: 'gpt-4o' })                  // reads OPENAI_API_KEY
+anthropic({ model: 'claude-opus-4-6' })       // reads ANTHROPIC_API_KEY
+gemini({ model: 'gemini-2.0-flash' })         // reads GEMINI_API_KEY
+mockProvider([{ content: 'canned response' }]) // no network, no key
+```
+
+Swapping providers is a one-line change to `Agent.model` - nothing else in your code changes,
+since the runner only ever depends on the `ModelProvider` interface. Adding a fourth provider
+means implementing that same interface (`name`, `generate`, `stream`) - no runner changes needed.
+
+**Error handling** - `run()`/`stream()` never throw for expected failure modes; they resolve to
+`{ ok: false, error }`. `error` is always one of these `AgentError` subclasses:
+
+| Error | When |
+|---|---|
+| `ToolNotFoundError` | model called a tool name that isn't registered |
+| `ToolInputValidationError` | tool arguments failed the Zod input schema |
+| `ToolExecutionError` | a tool's `execute` threw |
+| `OutputValidationError` | final answer never matched `outputSchema`, even after repair retries |
+| `GuardrailViolationError` | an input/output/tool guardrail rejected the content |
+| `HandoffLoopError` | self-handoff or `maxHandoffs` exceeded |
+| `ModelProviderError` | the underlying provider SDK threw (network, auth, rate limit, etc.) |
+| `MaxTurnsExceededError` | no final answer within `agent.maxTurns` |
+
+Note that `ToolNotFoundError`/`ToolInputValidationError`/`ToolExecutionError` reaching your code
+via `result.error` only happens for a tool call *outside* the normal loop (there isn't one -
+inside the loop these are caught and fed back to the model as a tool message so it can recover,
+which is why [`examples/tracing.ts`](examples/tracing.ts)'s "broken tool" case still ends in
+`ok: true`). You'll see these types directly on `result.error` for the other listed cases, and
+inside `result.trace.spans[].error` either way.
+
+```ts
+import { GuardrailViolationError } from '@abhijeetkadam/redai'
+
+const result = await run(agent, 'do something')
+if (!result.ok) {
+    if (result.error instanceof GuardrailViolationError) {
+        // handle rejection specifically
+    }
+    console.error(result.error.name, result.error.message)
+}
+```
 
 ## Examples
 
@@ -179,6 +228,7 @@ implementing the same interface - no changes to the runner.
 | [`examples/handoffs.ts`](examples/handoffs.ts) | Delegation, self-handoff block, loop cap |
 | [`examples/streaming.ts`](examples/streaming.ts) | Live event stream |
 | [`examples/tracing.ts`](examples/tracing.ts) | Full trace inspection, token usage, error spans |
+| [`examples/providers.ts`](examples/providers.ts) | Constructs OpenAI/Anthropic/Gemini adapters, confirms each satisfies `ModelProvider` |
 
 Run any of them with `npm run example:<name>` (e.g. `npm run example:handoffs`).
 

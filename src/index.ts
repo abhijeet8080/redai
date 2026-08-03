@@ -32,4 +32,6 @@ export {
 
 export type { ModelProvider, ModelMessage, ModelToolSpec, GenerateParams, GenerateResult, StreamEvent } from './providers/provider.js'
 export { openai, OpenAIProvider, type OpenAIProviderOptions } from './providers/openai.js'
+export { anthropic, AnthropicProvider, type AnthropicProviderOptions } from './providers/anthropic.js'
+export { gemini, GeminiProvider, type GeminiProviderOptions } from './providers/gemini.js'
 export { mockProvider, MockProvider, type MockScript } from './providers/mock.js'
